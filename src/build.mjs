@@ -56,8 +56,11 @@ function readTemplate(html) {
   const itemFields = [];
   /** @type {{ depth: number, kind: 'child' | 'list' | 'nested', collect: boolean }[]} */
   const scopes = [];
+  /** @type {{ depth: number, label: string }[]} */
+  const groups = [];
   const unwind = () => {
     while (scopes.length && stack.length < scopes.at(-1).depth) scopes.pop();
+    while (groups.length && stack.length < groups.at(-1).depth) groups.pop();
   };
   const tagRe = /<!--[\s\S]*?-->|<\/([a-zA-Z0-9-]+)\s*>|<([a-zA-Z0-9-]+)([^>]*?)(\/?)>/g;
 
@@ -73,6 +76,7 @@ function readTemplate(html) {
     const attrs = parseAttrs(match[3] || '');
     stack.push(match[2]);
     if (attrs['data-block']) block = attrs;
+    if (attrs['data-group']) groups.push({ depth: stack.length, label: attrs['data-group'] });
     if (attrs['data-item']) {
       const parent = scopes.at(-1);
       const multi = 'data-multi' in attrs;
@@ -103,7 +107,9 @@ function readTemplate(html) {
       const scope = scopes.at(-1);
       // data-multi on the item element marks the list, not a multi-value sub-field.
       const { 'data-multi': ignored, ...own } = attrs;
-      const field = attrs['data-item'] ? own : attrs;
+      const field = { ...(attrs['data-item'] ? own : attrs) };
+      // Panel group (data-group on an ancestor): a collapsible container in the model only.
+      if (groups.length) field.group = groups.at(-1).label;
       if (!scope) blockFields.push(field);
       else if (scope.collect && scope.kind === 'child') itemFields.push(field);
       else if (scope.collect && scope.kind === 'list') list.fields.push(field);
@@ -230,7 +236,39 @@ function baseFieldModel(field, file) {
  */
 function fieldModel(field, file) {
   const condition = parseCondition(field['data-condition'], file);
-  return baseFieldModel(field, file).map((spec) => (condition ? { ...spec, condition } : spec));
+  return baseFieldModel(field, file).map((spec) => ({
+    ...spec,
+    ...(condition ? { condition } : {}),
+    ...(field.group ? { group: field.group } : {}),
+  }));
+}
+
+/**
+ * Consecutive fields of the same `data-group` become a collapsible container (not `multi`): it
+ * only groups them in the properties panel; each field is still its own property and cell.
+ * @param {object[]} fields Field models (with a temporary `group`)
+ * @returns {object[]}
+ */
+function groupFields(fields) {
+  /** @type {object[]} */
+  const out = [];
+  fields.forEach(({ group, ...spec }) => {
+    if (!group) {
+      out.push(spec);
+      return;
+    }
+    const last = out.at(-1);
+    if (last?.component === 'container' && last.label === group && !last.multi) {
+      last.fields.push(spec);
+      return;
+    }
+    const plain = group.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    const slug = toClassName(plain).split('-').map((part) => part[0].toUpperCase() + part.slice(1)).join('');
+    out.push({
+      component: 'container', name: `grupo${slug}`, label: group, collapsible: true, fields: [spec],
+    });
+  });
+  return out;
 }
 
 /**
@@ -278,7 +316,7 @@ function fieldDefaults(fields, inners) {
  * @param {string} html Block Source HTML
  * @returns {object}
  */
-function componentPartial(blockId, model, file, html) {
+function componentPartialRaw(blockId, model, file, html) {
   const title = model.block['data-title'] || blockId;
   if (toClassName(title) !== blockId) {
     throw new Error(`${file}: data-title "${title}" gera a classe "${toClassName(title)}", diferente da pasta "${blockId}".`);
@@ -456,6 +494,32 @@ function componentPartial(blockId, model, file, html) {
       { id: itemId, fields: itemFields },
     ],
     filters: [{ id: blockId, components: [itemId] }],
+  };
+}
+
+/**
+ * Field models with their panel groups applied (also inside composite lists).
+ * @param {object[]} fields
+ * @returns {object[]}
+ */
+function withGroups(fields) {
+  return groupFields(fields).map((spec) => (spec.component === 'container'
+    ? { ...spec, fields: withGroups(spec.fields) }
+    : spec));
+}
+
+/**
+ * @param {string} blockId
+ * @param {object} model Parsed template markers
+ * @param {string} file
+ * @param {string} html Block Source HTML
+ * @returns {object}
+ */
+function componentPartial(blockId, model, file, html) {
+  const partial = componentPartialRaw(blockId, model, file, html);
+  return {
+    ...partial,
+    models: partial.models.map((entry) => ({ ...entry, fields: withGroups(entry.fields) })),
   };
 }
 

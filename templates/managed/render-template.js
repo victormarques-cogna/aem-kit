@@ -12,6 +12,7 @@ const AUTHORING_ATTRS = [
   'data-multi',
   'data-options',
   'data-condition',
+  'data-group',
 ];
 
 /**
