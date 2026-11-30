@@ -54,6 +54,8 @@ function readTemplate(html) {
   const blockFields = [];
   /** @type {Record<string, string>[]} */
   const itemFields = [];
+  /** @type {{ attrs: Record<string, string>, fields: Record<string, string>[] }[]} */
+  const extras = [];
   /** @type {{ depth: number, kind: 'child' | 'list' | 'nested', collect: boolean }[]} */
   const scopes = [];
   /** @type {{ depth: number, label: string }[]} */
@@ -91,7 +93,25 @@ function readTemplate(html) {
           child = attrs;
           childAt = blockFields.length;
         }
-        scopes.push({ depth, kind: 'child', collect: first });
+        // A child data-item with another id is one more kind of child (its own model); the same
+        // id again is a Draft sample.
+        const id = attrs['data-item'];
+        const isNewKind = !first && id !== child['data-item'] && !extras.some((kind) => kind.attrs['data-item'] === id);
+        const extra = isNewKind ? { attrs, fields: [] } : null;
+        if (extra) extras.push(extra);
+        scopes.push({
+          depth, kind: 'child', collect: first, extra,
+        });
+      } else if (parent.kind === 'child' && parent.extra) {
+        if (!multi) {
+          throw new Error('Um data-item dentro de outro precisa de data-multi (lista editável no painel do item).');
+        }
+        const { extra } = parent;
+        const first = !extra.nested;
+        if (first) extra.nested = { attrs, fields: [], at: extra.fields.length };
+        scopes.push({
+          depth, kind: 'nested', collect: first, target: extra.nested,
+        });
       } else if (parent.kind === 'child') {
         if (!multi) {
           throw new Error('Um data-item dentro de outro precisa de data-multi (lista editável no painel do item).');
@@ -112,8 +132,9 @@ function readTemplate(html) {
       if (groups.length) field.group = groups.at(-1).label;
       if (!scope) blockFields.push(field);
       else if (scope.collect && scope.kind === 'child') itemFields.push(field);
+      else if (scope.kind === 'child' && scope.extra) scope.extra.fields.push(field);
       else if (scope.collect && scope.kind === 'list') list.fields.push(field);
-      else if (scope.collect) nested.fields.push(field);
+      else if (scope.collect) (scope.target ?? nested).fields.push(field);
     }
     if (match[4] === '/') {
       stack.pop();
@@ -132,7 +153,11 @@ function readTemplate(html) {
       blockFields,
       itemFields,
       nested,
-      fields: [...blockFields, ...(list?.fields ?? []), ...itemFields, ...(nested?.fields ?? [])],
+      extras,
+      fields: [
+        ...blockFields, ...(list?.fields ?? []), ...itemFields, ...(nested?.fields ?? []),
+        ...extras.flatMap((kind) => [...kind.fields, ...(kind.nested?.fields ?? [])]),
+      ],
     };
   }
   return {
@@ -462,6 +487,46 @@ function componentPartialRaw(blockId, model, file, html) {
   };
   if (blockFields.length) blockTemplate.model = blockId;
 
+  // More kinds of child (data-item with other ids): each has its own model and is seeded too.
+  // data-fixed keeps a kind out of the filter: authors edit the seeded child but cannot add more.
+  const kinds = [{ attrs: model.item, fields: itemFields, values: itemValues }];
+  const taken = new Set([...blockFields, ...itemFields].map((field) => field.name));
+  (model.extras ?? []).forEach((extra, index) => {
+    const id = extra.attrs['data-item'];
+    const fields = uniqueFieldModels(extra.fields, file);
+    if (!fields.length) throw new Error(`${file}: data-item "${id}" precisa de ao menos um data-field.`);
+    fields.forEach((field) => {
+      if (taken.has(field.name)) throw new Error(`${file}: campo "${field.name}" repetido.`);
+      taken.add(field.name);
+    });
+    if (extra.nested) {
+      const nestedId = extra.nested.attrs['data-item'];
+      const subFields = uniqueFieldModels(extra.nested.fields, file);
+      if (!subFields.length) throw new Error(`${file}: data-item="${nestedId}" precisa de ao menos um data-field.`);
+      [nestedId, ...subFields.map((field) => field.name)].forEach((name) => {
+        if (taken.has(name)) throw new Error(`${file}: campo "${name}" repetido.`);
+        taken.add(name);
+      });
+      const condition = parseCondition(extra.nested.attrs['data-condition'], file);
+      const before = extra.fields.slice(0, extra.nested.at).flatMap((field) => fieldModel(field, file)).length;
+      fields.splice(before, 0, {
+        component: 'container',
+        name: nestedId,
+        label: extra.nested.attrs['data-item-title'] || nestedId,
+        multi: true,
+        fields: subFields,
+        ...(condition ? { condition } : {}),
+      });
+    }
+    const values = fieldDefaults(extra.fields, []);
+    kinds.push({ attrs: extra.attrs, fields, values });
+    blockTemplate[`item_${index + 1}`] = {
+      name: extra.attrs['data-item-title'] || id,
+      model: id,
+      ...values,
+    };
+  });
+
   return {
     definitions: [
       {
@@ -476,24 +541,31 @@ function componentPartialRaw(blockId, model, file, html) {
           },
         },
       },
-      {
-        title: itemTitle,
-        id: itemId,
-        plugins: {
-          xwalk: {
-            page: {
-              resourceType: ITEM_RESOURCE,
-              template: { name: itemTitle, model: itemId, ...itemValues },
+      ...kinds.map(({ attrs, values }) => {
+        const id = attrs['data-item'];
+        const name = attrs['data-item-title'] || id;
+        return {
+          title: name,
+          id,
+          plugins: {
+            xwalk: {
+              page: {
+                resourceType: ITEM_RESOURCE,
+                template: { name, model: id, ...values },
+              },
             },
           },
-        },
-      },
+        };
+      }),
     ],
     models: [
       ...(blockFields.length ? [{ id: blockId, fields: blockFields }] : []),
-      { id: itemId, fields: itemFields },
+      ...kinds.map(({ attrs, fields }) => ({ id: attrs['data-item'], fields })),
     ],
-    filters: [{ id: blockId, components: [itemId] }],
+    filters: [{
+      id: blockId,
+      components: kinds.filter(({ attrs }) => !('data-fixed' in attrs)).map(({ attrs }) => attrs['data-item']),
+    }],
   };
 }
 

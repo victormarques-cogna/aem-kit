@@ -13,6 +13,7 @@ const AUTHORING_ATTRS = [
   'data-options',
   'data-condition',
   'data-group',
+  'data-fixed',
 ];
 
 /**
@@ -255,6 +256,60 @@ function fillItem(item, cells) {
 }
 
 /**
+ * Number of cells a child item takes (its fields and nested lists, in order).
+ * @param {Element} item
+ * @returns {number}
+ */
+function itemSlotCount(item) {
+  return [...item.querySelectorAll('[data-field], [data-item]')]
+    .filter((slot) => slot.parentElement.closest('[data-item]') === item).length
+    + (item.hasAttribute('data-field') ? 1 : 0);
+}
+
+/**
+ * Several kinds of child (data-item with different ids): each row is filled with the template of
+ * its kind, placed where that kind sits in the Block Source. The kind comes from the row's model
+ * in the Universal Editor, else from its number of cells, else from its position.
+ * @param {Element} block
+ * @param {Element} root
+ * @param {Element[]} kinds First child data-item of each id
+ */
+function renderChildKinds(block, root, kinds) {
+  const blockSlots = [...root.querySelectorAll('[data-field]')]
+    .filter((slot) => !slot.closest('[data-item]'));
+  const rows = [...block.children];
+  const blockRows = rows.slice(0, blockSlots.length);
+  const itemRows = rows.slice(blockSlots.length);
+  fillSlots(blockSlots, blockRows.map((row) => row.firstElementChild).filter(Boolean));
+
+  const templates = kinds.map((kind) => {
+    const marker = document.createComment('');
+    kind.before(marker);
+    return {
+      id: kind.getAttribute('data-item'), el: kind.cloneNode(true), marker, cells: itemSlotCount(kind),
+    };
+  });
+  [...root.querySelectorAll('[data-item]')]
+    .filter((el) => !el.hasAttribute('data-multi') && !el.parentElement.closest('[data-item]'))
+    .forEach((el) => el.remove());
+
+  itemRows.forEach((row, index) => {
+    const cells = [...row.children];
+    if (!cells.some(cellHasContent) && !row.hasAttribute('data-aue-resource')) return;
+    const model = row.getAttribute('data-aue-model');
+    const kind = templates.find((t) => t.id === model)
+      || templates.find((t) => t.cells === cells.length)
+      || templates[index % templates.length];
+    const item = kind.el.cloneNode(true);
+    fillItem(item, cells);
+    moveInstrumentation(row, item);
+    kind.marker.before(item);
+  });
+  templates.forEach(({ marker }) => marker.remove());
+  if (blockSlots.length && block.firstElementChild) moveInstrumentation(block.firstElementChild, root);
+}
+
+/**
  * Paints an authored block with the HTML template produced by build-blocks.
  * @param {Element} block Block element
  * @param {string} template HTML source from blocks/{name}/{name}.html
@@ -269,6 +324,8 @@ export default function renderTemplate(block, template) {
   const childTemplate = topItems.find((el) => !el.hasAttribute('data-multi'));
   const listTemplate = topItems.find((el) => el.hasAttribute('data-multi'));
   const itemTemplate = childTemplate && listTemplate ? childTemplate : root.querySelector('[data-item]');
+  const childKinds = topItems.filter((el, index) => !el.hasAttribute('data-multi')
+    && topItems.findIndex((other) => other.getAttribute('data-item') === el.getAttribute('data-item')) === index);
   if (childTemplate && listTemplate) {
     // Block fields (the list among them, one cell each) followed by one row per child item.
     const blockSlots = [...root.querySelectorAll('[data-field], [data-item]')].filter((slot) => {
@@ -309,6 +366,8 @@ export default function renderTemplate(block, template) {
       else fillSlots([slot], [cells[index]]);
     });
     if (block.firstElementChild) moveInstrumentation(block.firstElementChild, root);
+  } else if (childKinds.length > 1) {
+    renderChildKinds(block, root, childKinds);
   } else if (itemTemplate) {
     const blockSlots = fieldSlots(root, itemTemplate);
     const rows = [...block.children];
