@@ -14,6 +14,7 @@ const AUTHORING_ATTRS = [
   'data-condition',
   'data-group',
   'data-fixed',
+  'data-tab',
 ];
 
 /**

@@ -60,9 +60,12 @@ function readTemplate(html) {
   const scopes = [];
   /** @type {{ depth: number, label: string }[]} */
   const groups = [];
+  /** @type {{ depth: number, label: string }[]} */
+  const tabs = [];
   const unwind = () => {
     while (scopes.length && stack.length < scopes.at(-1).depth) scopes.pop();
     while (groups.length && stack.length < groups.at(-1).depth) groups.pop();
+    while (tabs.length && stack.length < tabs.at(-1).depth) tabs.pop();
   };
   const tagRe = /<!--[\s\S]*?-->|<\/([a-zA-Z0-9-]+)\s*>|<([a-zA-Z0-9-]+)([^>]*?)(\/?)>/g;
 
@@ -79,6 +82,7 @@ function readTemplate(html) {
     stack.push(match[2]);
     if (attrs['data-block']) block = attrs;
     if (attrs['data-group']) groups.push({ depth: stack.length, label: attrs['data-group'] });
+    if (attrs['data-tab']) tabs.push({ depth: stack.length, label: attrs['data-tab'] });
     if (attrs['data-item']) {
       const parent = scopes.at(-1);
       const multi = 'data-multi' in attrs;
@@ -130,6 +134,8 @@ function readTemplate(html) {
       const field = { ...(attrs['data-item'] ? own : attrs) };
       // Panel group (data-group on an ancestor): a collapsible container in the model only.
       if (groups.length) field.group = groups.at(-1).label;
+      // Panel tab (data-tab on an ancestor): a "tab" field before the fields of each tab.
+      if (tabs.length) field.tab = tabs.at(-1).label;
       if (!scope) blockFields.push(field);
       else if (scope.collect && scope.kind === 'child') itemFields.push(field);
       else if (scope.kind === 'child' && scope.extra) scope.extra.fields.push(field);
@@ -265,7 +271,45 @@ function fieldModel(field, file) {
     ...spec,
     ...(condition ? { condition } : {}),
     ...(field.group ? { group: field.group } : {}),
+    ...(field.tab ? { tab: field.tab } : {}),
   }));
+}
+
+/**
+ * Panel name of a label: "Formulário" → "Formulario".
+ * @param {string} label
+ * @returns {string}
+ */
+function labelSlug(label) {
+  const plain = label.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  return toClassName(plain).split('-').map((part) => part[0].toUpperCase() + part.slice(1)).join('');
+}
+
+/**
+ * Tabs in the properties panel: when some field has a `data-tab`, a "tab" field starts each run
+ * of fields of the same tab; fields outside any tab go to a first tab named after the component.
+ * @param {object[]} fields Field models (with a temporary `tab`)
+ * @param {string} firstLabel Label of the tab for fields without data-tab
+ * @returns {object[]}
+ */
+function applyTabs(fields, firstLabel) {
+  const strip = (spec) => {
+    const { tab, ...rest } = spec;
+    return rest.fields ? { ...rest, fields: rest.fields.map(strip) } : rest;
+  };
+  if (!fields.some((spec) => spec.tab)) return fields.map(strip);
+  /** @type {object[]} */
+  const out = [];
+  let current = null;
+  fields.forEach((spec) => {
+    const label = spec.tab || firstLabel;
+    if (label !== current) {
+      out.push({ component: 'tab', name: `aba${labelSlug(label)}`, label });
+      current = label;
+    }
+    out.push(strip(spec));
+  });
+  return out;
 }
 
 /**
@@ -287,10 +331,8 @@ function groupFields(fields) {
       last.fields.push(spec);
       return;
     }
-    const plain = group.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-    const slug = toClassName(plain).split('-').map((part) => part[0].toUpperCase() + part.slice(1)).join('');
     out.push({
-      component: 'container', name: `grupo${slug}`, label: group, collapsible: true, fields: [spec],
+      component: 'container', name: `grupo${labelSlug(group)}`, label: group, collapsible: true, fields: [spec],
     });
   });
   return out;
@@ -589,9 +631,13 @@ function withGroups(fields) {
  */
 function componentPartial(blockId, model, file, html) {
   const partial = componentPartialRaw(blockId, model, file, html);
+  const titles = new Map(partial.definitions.map((definition) => [definition.id, definition.title]));
   return {
     ...partial,
-    models: partial.models.map((entry) => ({ ...entry, fields: withGroups(entry.fields) })),
+    models: partial.models.map((entry) => ({
+      ...entry,
+      fields: withGroups(applyTabs(entry.fields, titles.get(entry.id) || entry.id)),
+    })),
   };
 }
 
