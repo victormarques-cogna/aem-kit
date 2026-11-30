@@ -306,7 +306,9 @@ function renderChildKinds(block, root, kinds) {
     kind.marker.before(item);
   });
   templates.forEach(({ marker }) => marker.remove());
-  if (blockSlots.length && block.firstElementChild) moveInstrumentation(block.firstElementChild, root);
+  if (blockSlots.length && block.firstElementChild) {
+    moveInstrumentation(block.firstElementChild, root);
+  }
 }
 
 /**
