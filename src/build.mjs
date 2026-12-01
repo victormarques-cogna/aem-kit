@@ -89,7 +89,11 @@ function readTemplate(html) {
       const depth = stack.length;
       if (!parent && multi) {
         const first = !list;
-        if (first) list = { attrs, fields: [], at: blockFields.length };
+        if (first) {
+          list = {
+            attrs, fields: [], at: blockFields.length, tab: tabs.at(-1)?.label,
+          };
+        }
         scopes.push({ depth, kind: 'list', collect: first });
       } else if (!parent) {
         const first = !child;
@@ -112,7 +116,11 @@ function readTemplate(html) {
         }
         const { extra } = parent;
         const first = !extra.nested;
-        if (first) extra.nested = { attrs, fields: [], at: extra.fields.length };
+        if (first) {
+          extra.nested = {
+            attrs, fields: [], at: extra.fields.length, tab: tabs.at(-1)?.label,
+          };
+        }
         scopes.push({
           depth, kind: 'nested', collect: first, target: extra.nested,
         });
@@ -121,7 +129,11 @@ function readTemplate(html) {
           throw new Error('Um data-item dentro de outro precisa de data-multi (lista editável no painel do item).');
         }
         const first = parent.collect && !nested;
-        if (first) nested = { attrs, fields: [], at: itemFields.length };
+        if (first) {
+          nested = {
+            attrs, fields: [], at: itemFields.length, tab: tabs.at(-1)?.label,
+          };
+        }
         scopes.push({ depth, kind: 'nested', collect: first });
       } else {
         throw new Error('Um data-item dentro de uma lista (data-item + data-multi) não é suportado.');
@@ -388,8 +400,13 @@ function componentPartialRaw(blockId, model, file, html) {
   if (toClassName(title) !== blockId) {
     throw new Error(`${file}: data-title "${title}" gera a classe "${toClassName(title)}", diferente da pasta "${blockId}".`);
   }
-  if (model.itemFields.some((field) => 'data-multi' in field)) {
-    throw new Error(`${file}: data-multi só vale num campo do bloco ou no próprio elemento data-item.`);
+  // A multi-value text field works in the block and in child items, not inside a composite list.
+  const listFields = [
+    ...(model.multi ? model.itemFields : []), ...(model.list?.fields ?? []), ...(model.nested?.fields ?? []),
+    ...(model.extras ?? []).flatMap((extra) => extra.nested?.fields ?? []),
+  ];
+  if (listFields.some((field) => 'data-multi' in field)) {
+    throw new Error(`${file}: data-multi num campo não vale dentro de uma lista (data-item + data-multi).`);
   }
   const blockFields = uniqueFieldModels(model.blockFields, file);
   const itemFields = uniqueFieldModels(model.itemFields, file);
@@ -419,6 +436,7 @@ function componentPartialRaw(blockId, model, file, html) {
       multi: true,
       fields: subFields,
       ...(condition ? { condition } : {}),
+      ...(model.nested.tab ? { tab: model.nested.tab } : {}),
     });
   }
 
@@ -440,6 +458,7 @@ function componentPartialRaw(blockId, model, file, html) {
       label: model.list.attrs['data-item-title'] || listId,
       multi: true,
       fields: subFields,
+      ...(model.list.tab ? { tab: model.list.tab } : {}),
     });
   }
 
@@ -558,6 +577,7 @@ function componentPartialRaw(blockId, model, file, html) {
         multi: true,
         fields: subFields,
         ...(condition ? { condition } : {}),
+        ...(extra.nested.tab ? { tab: extra.nested.tab } : {}),
       });
     }
     const values = fieldDefaults(extra.fields, []);
