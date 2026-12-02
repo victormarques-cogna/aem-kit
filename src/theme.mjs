@@ -63,6 +63,11 @@ export function fontVars(config) {
   return `  --font-family: ${fontNames(config).stack};\n${heading}`;
 }
 
+// The metrics are measured against Arial. Liberation Sans and Arimo have the same metrics and
+// are what Linux has instead (no Arial there, e.g. the CI runners): without them the fallback
+// face is skipped and the web font swap shifts the layout (CLS).
+const ARIAL_METRICS = "local('Arial'), local('Liberation Sans'), local('Arimo')";
+
 function fallbackFace(config, key) {
   const { fallback } = fontNames(config, key);
   const metrics = config[key].fallback ?? {};
@@ -74,7 +79,7 @@ function fallbackFace(config, key) {
   ].filter(([, value]) => value);
   return `@font-face {
   font-family: ${fallback};
-${props.map(([prop, value]) => `  ${prop}: ${value};\n`).join('')}  src: local('Arial');
+${props.map(([prop, value]) => `  ${prop}: ${value};\n`).join('')}  src: ${ARIAL_METRICS};
 }
 `;
 }
