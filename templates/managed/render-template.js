@@ -144,10 +144,20 @@ function fieldSlots(scope, item) {
  * @param {Element} [cell]
  * @returns {Element[][]} Elements of each entry
  */
-function compositeEntries(cell) {
+function compositeEntries(cell, separateLinks) {
   if (!cell) return [];
   const list = cell.querySelector(':scope > ul');
-  if (list && !cell.querySelector(':scope > hr')) return [...list.children].map((li) => [li]);
+  if (list && !cell.querySelector(':scope > hr')) {
+    return [...list.children].map((li) => {
+      if (!separateLinks || !li.querySelector('a')) return [li];
+      const links = [...li.querySelectorAll('a')].map((anchor) => {
+        const wrapper = document.createElement('p');
+        wrapper.append(anchor);
+        return wrapper;
+      });
+      return [li, ...links];
+    });
+  }
   const entries = [];
   let current = null;
   [...cell.children].forEach((el) => {
@@ -230,7 +240,9 @@ function takeItemTemplate(host, itemTemplate) {
 function fillComposite(itemTemplate, cell) {
   const host = itemTemplate.parentElement;
   const template = takeItemTemplate(host, itemTemplate);
-  compositeEntries(cell).forEach((elements) => {
+  const separateLinks = template.matches('[data-component="url"], [data-component="link"]')
+    || template.querySelector('[data-component="url"], [data-component="link"]');
+  compositeEntries(cell, separateLinks).forEach((elements) => {
     const item = template.cloneNode(true);
     const slots = [...item.querySelectorAll('[data-field]')];
     if (item.hasAttribute('data-field')) slots.unshift(item);
@@ -336,8 +348,13 @@ export default function renderTemplate(block, template) {
       return !slot.closest('[data-item]');
     });
     const rows = [...block.children];
-    const blockRows = rows.slice(0, blockSlots.length);
-    const itemRows = rows.slice(blockSlots.length);
+    // Older content can omit newly appended block fields before the child rows.
+    const firstChildRow = rows.findIndex((row) => row.children.length > 1
+      || row.getAttribute('data-aue-model') === childTemplate.getAttribute('data-item'));
+    const limit = firstChildRow < 0 ? rows.length : firstChildRow;
+    const count = Math.min(blockSlots.length, limit);
+    const blockRows = rows.slice(0, count);
+    const itemRows = rows.slice(count);
     blockSlots.forEach((slot, index) => {
       const cell = blockRows[index]?.firstElementChild;
       if (slot === listTemplate) fillComposite(slot, cell);
